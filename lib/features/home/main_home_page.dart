@@ -21,11 +21,16 @@ import '../../core/robot_telemetry.dart';
 import '../connect/connect_page.dart';
 import '../control/control_page.dart';
 import '../monitor/monitor_page.dart';
+import '../vision/vision_process_page.dart';
 import '../../core/robot_path_layout.dart';
 import '../config_file/config_file_page.dart';
 import 'home_assets.dart';
 import 'home_robot_assets.dart';
 import 'widgets/home_side_icon_rail.dart';
+
+/// 视觉验证页临时入口开关：验证阶段置 true（主页中央视口右下角小按钮），
+/// 验证完成后置 false 或整段移除。
+const bool kVisionDebugEntry = true;
 
 /// 主界面布局（侧栏按标注重排）。
 ///
@@ -117,6 +122,13 @@ class _MainHomePageState extends State<MainHomePage> {
     }
   }
 
+  void _openVisionDebug() {
+    AppLogger.instance.logOperation('主页：打开视觉验证页（临时入口）');
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => const VisionProcessPage()),
+    );
+  }
+
   void _disconnect() {
     AppLogger.instance.logOperation('主页：断开连接并返回登录页');
     RobotConnectionMonitor.instance.resetAllRuntimeState();
@@ -195,7 +207,35 @@ class _MainHomePageState extends State<MainHomePage> {
                                   children: [
                                     Expanded(
                                       flex: _viewportFlex,
-                                      child: _RobotViewport(online: online),
+                                      child: kVisionDebugEntry
+                                          ? Stack(
+                                              children: [
+                                                _RobotViewport(online: online),
+                                                Positioned(
+                                                  right: 8,
+                                                  bottom: 8,
+                                                  child: FilledButton.tonalIcon(
+                                                    onPressed:
+                                                        _openVisionDebug,
+                                                    icon: const Icon(
+                                                        Icons.visibility, size: 16),
+                                                    label: const Text('视觉验证',
+                                                        style: TextStyle(
+                                                            fontSize: 12)),
+                                                    style:
+                                                        FilledButton.styleFrom(
+                                                      visualDensity:
+                                                          VisualDensity.compact,
+                                                      backgroundColor:
+                                                          Colors.white
+                                                              .withValues(
+                                                                  alpha: 0.85),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            )
+                                          : _RobotViewport(online: online),
                                     ),
                                     Expanded(
                                       flex: _footFlex,

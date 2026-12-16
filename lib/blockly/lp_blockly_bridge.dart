@@ -13,17 +13,20 @@ import '../network/http_manager.dart';
 import 'lp_blockly_android_file_dialog.dart';
 import 'lp_blockly_file_picker.dart';
 import 'lp_blockly_webview_visibility.dart';
+import 'lp_blockly_workspace_draft.dart';
 
 /// 非 Windows 平台下从目录列表选手 XML；取消时返回 null。
 typedef PickXmlFromList = Future<String?> Function(String browseDir);
 
 /// 安卓保存对话框：返回目录 + 文件名；取消为 null。
-typedef PromptAndroidSave = Future<LpBlocklyAndroidFileChoice?> Function({
-  required String title,
-  required String initialDir,
-  required String initialName,
-});
-typedef BlocklyTaskProgressCallback = void Function(int percent, String message);
+typedef PromptAndroidSave =
+    Future<LpBlocklyAndroidFileChoice?> Function({
+      required String title,
+      required String initialDir,
+      required String initialName,
+    });
+typedef BlocklyTaskProgressCallback =
+    void Function(int percent, String message);
 
 /// Blockly 退出请求（来自 `bound.exit()`）。
 class BlocklyExitRequest {
@@ -99,8 +102,8 @@ class LpBlocklyBridge {
     _messageChain = _messageChain
         .then((_) => _handleMessageImpl(raw))
         .catchError((Object e, StackTrace st) {
-      debugPrint('Blockly bridge error: $e\n$st');
-    });
+          debugPrint('Blockly bridge error: $e\n$st');
+        });
     return _messageChain;
   }
 
@@ -129,6 +132,15 @@ class LpBlocklyBridge {
         break;
       case 'loadComplete':
         onJsLoadComplete?.call();
+        break;
+      case 'workspaceAutosave':
+        // 工作区自动缓存：宿主定时串行化工作区后经 JS 通道发来，写草稿。
+        final xml = (data['xml'] ?? '') as String;
+        try {
+          await LpBlocklyWorkspaceDraft.write(xml);
+        } catch (e) {
+          debugPrint('Blockly 工作区自动缓存写入失败: $e');
+        }
         break;
       case 'saveServerProject':
         await _saveServerProject(
@@ -189,9 +201,7 @@ class LpBlocklyBridge {
         );
         break;
       case 'pickAndLoadXml':
-        await _pickAndLoadXml(
-          source: (data['source'] as String?) ?? 'server',
-        );
+        await _pickAndLoadXml(source: (data['source'] as String?) ?? 'server');
         break;
       case 'saveCompileResult':
         _compileOk = data['result'] == true;
@@ -266,11 +276,7 @@ class LpBlocklyBridge {
     required String initialName,
   }) async {
     if (!Platform.isAndroid || promptAndroidSave == null) {
-      await _handleSaveProgram(
-        filename: initialName,
-        xml: xml,
-        gcode: gcode,
-      );
+      await _handleSaveProgram(filename: initialName, xml: xml, gcode: gcode);
       return;
     }
 
@@ -373,10 +379,7 @@ class LpBlocklyBridge {
       showMessage(
         await _androidAwareSavedMessage(
           '$directory/$name.xml',
-          absoluteHintFiles: [
-            xmlFile,
-            if (rp4File != null) rp4File,
-          ],
+          absoluteHintFiles: [xmlFile, if (rp4File != null) rp4File],
         ),
       );
     } catch (e, st) {
@@ -388,7 +391,9 @@ class LpBlocklyBridge {
   /// 执行退出：写入 [RobotPathLayout.serverDir] 后返回；在线且编译通过时上传控制器。
   Future<BlocklyExitResult> performExit(BlocklyExitRequest request) async {
     final name = RobotPaths.sanitizeBaseName(
-      request.filename.isEmpty ? RobotPathLayout.defaultProjectName : request.filename,
+      request.filename.isEmpty
+          ? RobotPathLayout.defaultProjectName
+          : request.filename,
     );
     final isOnline = RobotState.instance.isConnected;
     final needUpload = isOnline && request.updateProgram && request.compileOk;
@@ -480,11 +485,7 @@ class LpBlocklyBridge {
     } catch (e, st) {
       debugPrint('_handleExit failed: $e\n$st');
       await onExit(
-        BlocklyExitResult(
-          shouldPop: false,
-          message: '退出失败：$e',
-          isError: true,
-        ),
+        BlocklyExitResult(shouldPop: false, message: '退出失败：$e', isError: true),
       );
     } finally {
       _updateProgram = false;
@@ -535,19 +536,16 @@ class LpBlocklyBridge {
 
       if (silent) {
         if (!skipProgress) {
-          _progress(
-            progressBase + progressSpan,
-            '本地保存完成',
-          );
+          _progress(progressBase + progressSpan, '本地保存完成');
         }
         return;
       }
 
       final message = hasGcode
           ? '已保存到 ${RobotPathLayout.serverDir}/${p.basename(xmlFile.path)} '
-              '和 ${RobotPathLayout.serverDir}/${p.basename(rp4File.path)}'
+                '和 ${RobotPathLayout.serverDir}/${p.basename(rp4File.path)}'
           : '已保存 XML（${RobotPathLayout.serverDir}/${p.basename(xmlFile.path)}）；'
-              'G 代码编译失败，未覆盖 RP4';
+                'G 代码编译失败，未覆盖 RP4';
       showMessage(message, isError: !hasGcode);
     } catch (e, st) {
       debugPrint('Save server project failed: $e\n$st');

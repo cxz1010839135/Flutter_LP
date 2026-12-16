@@ -93,7 +93,9 @@ Future<void> notifyBlocklyWebViewResized(WebViewController controller) async {
 }
 
 /// AI 侧栏开合后：模拟折叠/展开，强制 Blockly 重算块连接与拖拽坐标。
-Future<void> notifyBlocklyWorkspaceRelayout(WebViewController controller) async {
+Future<void> notifyBlocklyWorkspaceRelayout(
+  WebViewController controller,
+) async {
   try {
     await controller.runJavaScript('''
 (function() {
@@ -163,6 +165,10 @@ Future<T?> showBlocklyAwareDialog<T>({
 }) async {
   if (webViewController != null) {
     await setBlocklyWebViewVisible(webViewController, false);
+    if (Platform.isWindows || Platform.isLinux) {
+      // 原生浮层隐藏需一帧以上才真正生效，避免对话框被 WebView 盖在后面。
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+    }
   }
 
   if (!context.mounted) {
@@ -261,9 +267,7 @@ class _LpBlocklyWebViewHostState extends State<LpBlocklyWebViewHost> {
             // Hybrid Composition 虽曾有缩角风险，但配合不透明遮罩 + 显隐重建更稳。
             displayWithHybridComposition: true,
             gestureRecognizers: {
-              Factory<OneSequenceGestureRecognizer>(
-                EagerGestureRecognizer.new,
-              ),
+              Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new),
             },
           ),
         );
@@ -285,8 +289,7 @@ class _LpBlocklyWebViewHostState extends State<LpBlocklyWebViewHost> {
         fit: StackFit.expand,
         children: [
           webView,
-          if (!widget.visible)
-            const ColoredBox(color: Color(0xFFF5F5F5)),
+          if (!widget.visible) const ColoredBox(color: Color(0xFFF5F5F5)),
         ],
       );
     }

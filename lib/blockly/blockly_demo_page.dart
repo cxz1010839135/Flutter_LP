@@ -25,6 +25,7 @@ import '../features/control/project_catalog.dart';
 import 'ai/lp_blockly_ai_controller.dart';
 import 'ai/lp_blockly_ai_panel.dart';
 import 'lp_blockly_server.dart';
+import 'lp_blockly_workspace_draft.dart';
 
 /// 加载 dll 目录下领鹏 Blockly 可视化编程页面
 class BlocklyDemoPage extends StatefulWidget {
@@ -61,6 +62,16 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
   bool _webViewBootstrapping = false;
   int _initEpoch = 0;
 
+  /// 工作区自动缓存：定时串行化工作区写缓存档（最多 20 档），仅手动恢复。
+  Timer? _draftTimer;
+
+  /// 自动缓存面板：打开时隐藏原生 WebView，面板用页内 Flutter 渲染。
+  bool _draftPanelOpen = false;
+  List<LpBlocklyDraftEntry> _draftEntries = const [];
+  LpBlocklyDraftEntry? _draftPending;
+  bool _draftConfirmClear = false;
+  DateTime? _draftRestoredAt;
+
   @override
   void initState() {
     super.initState();
@@ -85,17 +96,17 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
     });
   }
 
-  /// Windows 原生 WebView 浮在 Flutter 上层，进度遮罩期间必须 hide。
+  /// Windows 原生 WebView 浮在 Flutter 上层，进度遮罩/缓存面板期间必须 hide。
   Future<void> _syncWebViewVisibility() async {
     if (_webViewBootstrapping) return;
     final controller = _controller;
     if (controller == null) return;
-    final visible = !_showProgressOverlay;
+    final visible = !_showProgressOverlay && !_draftPanelOpen;
     await setBlocklyWebViewVisible(controller, visible);
     if (visible) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         Future<void>.delayed(const Duration(milliseconds: 120), () {
-          if (mounted && !_showProgressOverlay) {
+          if (mounted && !_showProgressOverlay && !_draftPanelOpen) {
             notifyBlocklyWebViewResized(controller);
           }
         });
@@ -137,6 +148,8 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
           }
         }
         await _injectUserProjectIfNeeded();
+        await LpBlocklyWorkspaceDraft.migrateLegacy();
+        _startDraftAutosave();
       });
     }
   }
@@ -232,6 +245,118 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
     }
   }
 
+  /// 启动工作区自动缓存：每 10 秒串行化一次工作区发给宿主，
+  /// 有变化时写一个新缓存档（config/server/~drafts/，最多 20 档环形覆盖）。
+  void _startDraftAutosave() {
+    if (_draftTimer != null) return;
+    _draftTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      _sendWorkspaceDraft();
+    });
+  }
+
+  Future<void> _sendWorkspaceDraft() async {
+    final controller = _controller;
+    if (controller == null || _loading || _taskActive || _error != null) {
+      return;
+    }
+    try {
+      await controller.runJavaScript('''
+(function () {
+  try {
+    if (!(window.Blockly && Blockly.getMainWorkspace && typeof FlutterBlockly !== 'undefined')) return;
+    var ws = Blockly.getMainWorkspace();
+    if (!ws) return;
+    if (ws.getAllBlocks(false).length === 0) return;
+    var xml = Blockly.Xml.domToText(Blockly.Xml.workspaceToDom(ws));
+    if (!xml || xml.length < 20) return;
+    FlutterBlockly.postMessage(JSON.stringify({ type: 'workspaceAutosave', xml: xml }));
+  } catch (e) {}
+})();
+''');
+    } catch (e) {
+      debugPrint('Blockly draft autosave failed: $e');
+    }
+  }
+
+  /// 打开工作区自动缓存面板，选一档恢复到当前工作区（不做自动恢复弹窗）。
+  ///
+  /// Windows 的 WebView 是原生浮层，showDialog 会被盖住；
+  /// 这里改为页内面板，并通过 `visible` 让 WebView 真正隐藏。
+  Future<void> _openDraftHistory() async {
+    final controller = _controller;
+    if (controller == null || _showProgressOverlay || _draftPanelOpen) return;
+    final entries = await LpBlocklyWorkspaceDraft.list();
+    if (!mounted) return;
+    setState(() {
+      _draftEntries = entries;
+      _draftPending = null;
+      _draftConfirmClear = false;
+      _draftRestoredAt = null;
+      _draftPanelOpen = true;
+    });
+    _scheduleWebViewVisibilitySync();
+  }
+
+  void _closeDraftPanel() {
+    if (!_draftPanelOpen) return;
+    setState(() {
+      _draftPanelOpen = false;
+      _draftPending = null;
+      _draftConfirmClear = false;
+      _draftRestoredAt = null;
+    });
+    _scheduleWebViewVisibilitySync();
+  }
+
+  Future<void> _restoreSelectedDraft() async {
+    final entry = _draftPending;
+    final c = _controller;
+    if (entry == null || c == null) return;
+    final xml = await LpBlocklyWorkspaceDraft.readEntry(entry);
+    if (!mounted) return;
+    if (xml == null || xml.isEmpty) {
+      _closeDraftPanel();
+      _showMessage('该缓存档内容为空，无法恢复', isError: true);
+      return;
+    }
+    final payload = jsonEncode(xml);
+    await c.runJavaScript('''
+(function() {
+  try {
+    if (window.Code && typeof Code.replaceBlocksfromXml === 'function') {
+      Code.replaceBlocksfromXml($payload);
+    }
+  } catch (e) {
+    console.error('restore draft failed', e);
+  }
+})();
+''');
+    LpBlocklyWorkspaceDraft.noteContent(xml);
+    if (!mounted) return;
+    setState(() {
+      _draftPending = null;
+      _draftRestoredAt = entry.modified;
+    });
+  }
+
+  Future<void> _deleteAllDrafts() async {
+    await LpBlocklyWorkspaceDraft.clearAll();
+    if (!mounted) return;
+    setState(() {
+      _draftEntries = const [];
+      _draftConfirmClear = false;
+      _draftPending = null;
+      _draftRestoredAt = null;
+    });
+  }
+
+  String _formatDraftTime(DateTime t) =>
+      '${t.year}-${t.month.toString().padLeft(2, '0')}-'
+      '${t.day.toString().padLeft(2, '0')} '
+      '${t.hour.toString().padLeft(2, '0')}:'
+      '${t.minute.toString().padLeft(2, '0')}:'
+      '${t.second.toString().padLeft(2, '0')}';
+
   void _onTaskProgress(int percent, String message) {
     if (_loading) return;
 
@@ -274,7 +399,8 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
       final serverDir = await RobotPaths.serverDir();
       final xmlDir = await RobotPaths.xmlLibraryDir();
       final dllRoot = await resolveDllRoot(
-        onBootstrapProgress: (percent, message) => _setProgress(percent, message),
+        onBootstrapProgress: (percent, message) =>
+            _setProgress(percent, message),
       );
       _setProgress(15, '正在启动本地服务…');
       _loadTracker = LpBlocklyLoadTracker(onProgress: _onLoadRequestProgress);
@@ -293,7 +419,8 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
       await _probeBlocklyEntry(entryUrl);
 
       if (Platform.isWindows) {
-        final hasWebView2 = await LpBlocklyWebView2Check.isRuntimeLikelyInstalled();
+        final hasWebView2 =
+            await LpBlocklyWebView2Check.isRuntimeLikelyInstalled();
         if (!hasWebView2) {
           throw StateError(LpBlocklyWebView2Check.installHint);
         }
@@ -369,8 +496,8 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
         final request = await client.getUrl(Uri.parse(entryUrl));
         request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
         final response = await request.close().timeout(
-              const Duration(seconds: 8),
-            );
+          const Duration(seconds: 8),
+        );
         final body = await utf8.decoder.bind(response).join();
         if (response.statusCode == HttpStatus.ok &&
             body.toLowerCase().contains('<html')) {
@@ -483,10 +610,7 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
 
     _setProgress(5, '正在打开 Blockly 页面…');
     await guard(setBlocklyWebViewVisible(controller, false), 'WebView 显示');
-    await guard(
-      controller.loadRequest(Uri.parse(entryUrl)),
-      '加载 Blockly 页面',
-    );
+    await guard(controller.loadRequest(Uri.parse(entryUrl)), '加载 Blockly 页面');
 
     final navigationError = await navigationOutcome.future.timeout(
       const Duration(seconds: 45),
@@ -503,7 +627,8 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
     Object? lastJsError;
     for (var attempt = 0; attempt < 90; attempt++) {
       try {
-        final result = await controller.runJavaScriptReturningResult('''
+        final result = await controller
+            .runJavaScriptReturningResult('''
 (function () {
   var workspace = null;
   try {
@@ -518,7 +643,8 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
     ? 'LP_BLOCKLY_READY'
     : 'LP_BLOCKLY_WAIT';
 })()
-''').timeout(const Duration(seconds: 5));
+''')
+            .timeout(const Duration(seconds: 5));
         if (result.toString().contains('LP_BLOCKLY_READY')) {
           _loadTracker?.markJsLoadComplete();
           _loadTracker?.complete();
@@ -542,7 +668,9 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
   }
 
   /// 逍等模拟器偶发把页面缩成一颗顶栏图标；就绪后强制复位视口与 Blockly 布局。
-  Future<void> _resetAndroidBlocklyViewport(WebViewController controller) async {
+  Future<void> _resetAndroidBlocklyViewport(
+    WebViewController controller,
+  ) async {
     try {
       await controller.enableZoom(false);
       await controller.runJavaScript('''
@@ -578,8 +706,7 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
   }
 
   void _onTaskStarted() {
-    final msg =
-        RobotState.instance.isConnected ? '正在上传程序…' : '正在保存…';
+    final msg = RobotState.instance.isConnected ? '正在上传程序…' : '正在保存…';
     _setProgress(0, msg, taskActive: true);
   }
 
@@ -587,6 +714,7 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
     if (!mounted) return;
 
     if (result.shouldPop) {
+      // 正常退出保留自动缓存档，供下次手动恢复。
       await _returnToHome(result.message);
       return;
     }
@@ -701,10 +829,7 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
     final files = await _listXmlFiles(dir);
     if (files.isEmpty) {
       if (mounted) {
-        _showMessage(
-          '${RobotPathLayout.serverDir} 下还没有 xml 文件',
-          isError: true,
-        );
+        _showMessage('${RobotPathLayout.serverDir} 下还没有 xml 文件', isError: true);
       }
       return null;
     }
@@ -721,10 +846,7 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                browseDir,
-                style: Theme.of(ctx).textTheme.bodySmall,
-              ),
+              Text(browseDir, style: Theme.of(ctx).textTheme.bodySmall),
               const SizedBox(height: 12),
               Flexible(
                 child: ListView.builder(
@@ -783,6 +905,7 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
   @override
   void dispose() {
     ++_initEpoch;
+    _draftTimer?.cancel();
     _refreshFallbackTimer?.cancel();
     _webViewBootTimer?.cancel();
     _aiController?.dispose();
@@ -817,13 +940,17 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
                 LpRobotPoseBar(
                   pageTitle: '领鹏智能编程',
                   titleBarOnly: true,
-                  onBack:
-                      _showProgressOverlay ? null : _triggerBlocklyReturn,
+                  onBack: _showProgressOverlay ? null : _triggerBlocklyReturn,
                   trailing: (_controller == null || _showProgressOverlay)
                       ? null
                       : Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            _BlocklyTopTextButton(
+                              tooltip: '自动缓存恢复',
+                              label: '缓存',
+                              onPressed: _openDraftHistory,
+                            ),
                             _BlocklyTopCutIconButton(
                               tooltip: 'AI 编程助手',
                               configName: RobotPathLayout.blocklyAiOn,
@@ -871,7 +998,10 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
     }
 
     final showAiPanel =
-        _aiPanelOpen && _aiController != null && !_showProgressOverlay;
+        _aiPanelOpen &&
+        _aiController != null &&
+        !_showProgressOverlay &&
+        !_draftPanelOpen;
 
     return Stack(
       fit: StackFit.expand,
@@ -890,7 +1020,7 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
                         : 'blockly_wv',
                   ),
                   controller: _controller!,
-                  visible: !_showProgressOverlay,
+                  visible: !_showProgressOverlay && !_draftPanelOpen,
                 ),
               ),
               if (showAiPanel)
@@ -913,10 +1043,32 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
               dimmed: _taskActive,
             ),
           ),
+        if (_draftPanelOpen && !_showProgressOverlay)
+          Positioned.fill(
+            child: _BlocklyDraftPanel(
+              entries: _draftEntries,
+              pending: _draftPending,
+              confirmClear: _draftConfirmClear,
+              restoredAt: _draftRestoredAt,
+              formatTime: _formatDraftTime,
+              onSelect: (entry) => setState(() {
+                _draftPending = entry;
+                _draftConfirmClear = false;
+                _draftRestoredAt = null;
+              }),
+              onCancelPending: () => setState(() => _draftPending = null),
+              onRestore: _restoreSelectedDraft,
+              onRequestClear: () => setState(() {
+                _draftConfirmClear = true;
+                _draftPending = null;
+              }),
+              onCancelClear: () => setState(() => _draftConfirmClear = false),
+              onConfirmClear: _deleteAllDrafts,
+              onClose: _closeDraftPanel,
+            ),
+          ),
         // 安卓隐藏左下角「在线|控制器…」提示，避免挡工具箱与工作区。
-        if (!Platform.isAndroid &&
-            _pathHint != null &&
-            !_showProgressOverlay)
+        if (!Platform.isAndroid && _pathHint != null && !_showProgressOverlay)
           Positioned(
             left: 8,
             bottom: 8,
@@ -934,6 +1086,201 @@ class _BlocklyDemoPageState extends State<BlocklyDemoPage> {
               ),
             ),
           ),
+      ],
+    );
+  }
+}
+
+class _BlocklyDraftPanel extends StatelessWidget {
+  const _BlocklyDraftPanel({
+    required this.entries,
+    required this.pending,
+    required this.confirmClear,
+    required this.restoredAt,
+    required this.formatTime,
+    required this.onSelect,
+    required this.onCancelPending,
+    required this.onRestore,
+    required this.onRequestClear,
+    required this.onCancelClear,
+    required this.onConfirmClear,
+    required this.onClose,
+  });
+
+  final List<LpBlocklyDraftEntry> entries;
+  final LpBlocklyDraftEntry? pending;
+  final bool confirmClear;
+  final DateTime? restoredAt;
+  final String Function(DateTime) formatTime;
+  final ValueChanged<LpBlocklyDraftEntry> onSelect;
+  final VoidCallback onCancelPending;
+  final VoidCallback onRestore;
+  final VoidCallback onRequestClear;
+  final VoidCallback onCancelClear;
+  final VoidCallback onConfirmClear;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return ColoredBox(
+      color: Colors.black.withValues(alpha: 0.32),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 520,
+            maxHeight: MediaQuery.sizeOf(context).height * 0.78,
+          ),
+          child: Material(
+            color: LpRobotColors.panelBackground,
+            borderRadius: BorderRadius.circular(14),
+            clipBehavior: Clip.antiAlias,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 10, 12, 10),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Text(
+                        '工作区自动缓存',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                          color: LpRobotColors.textDark,
+                        ),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        onPressed: onClose,
+                        tooltip: '关闭',
+                        icon: const Icon(
+                          Icons.close_rounded,
+                          color: LpRobotColors.label,
+                        ),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    '内容有变化时最快每 '
+                    '${LpBlocklyWorkspaceDraft.minWriteInterval.inMinutes} 分钟存一档，'
+                    '最多保留 ${LpBlocklyWorkspaceDraft.maxEntries} 档，超出后覆盖最旧的。'
+                    '点击某一档即可恢复到画布。\n'
+                    '每天还会在 ${LpBlocklyWorkspaceDraft.folderName}/'
+                    '${LpBlocklyWorkspaceDraft.dailyFolderName}/ 下留一份当天最后的存档'
+                    '（daily_年月日.xml），清空缓存时保留。',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: LpRobotColors.label,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  if (entries.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 28),
+                      child: Center(
+                        child: Text(
+                          '还没有缓存档，编辑后会自动生成',
+                          style: TextStyle(color: LpRobotColors.label),
+                        ),
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: entries.length,
+                        itemBuilder: (_, index) {
+                          final entry = entries[index];
+                          final selected =
+                              pending?.file.path == entry.file.path;
+                          return ListTile(
+                            dense: true,
+                            selected: selected,
+                            leading: const Icon(
+                              Icons.history_rounded,
+                              size: 20,
+                            ),
+                            title: Text(
+                              formatTime(entry.modified),
+                              style: const TextStyle(fontSize: 13),
+                            ),
+                            trailing: Text(
+                              '${(entry.bytes / 1024).toStringAsFixed(1)} KB',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: LpRobotColors.label,
+                              ),
+                            ),
+                            onTap: () => onSelect(entry),
+                          );
+                        },
+                      ),
+                    ),
+                  const SizedBox(height: 4),
+                  _buildFooter(),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFooter() {
+    if (confirmClear) {
+      return Row(
+        children: [
+          const Expanded(
+            child: Text(
+              '确定删除全部自动缓存档？每日存档会保留。',
+              style: TextStyle(color: LpRobotColors.textDark),
+            ),
+          ),
+          TextButton(onPressed: onCancelClear, child: const Text('取消')),
+          FilledButton(onPressed: onConfirmClear, child: const Text('删除')),
+        ],
+      );
+    }
+    final selecting = pending;
+    if (selecting != null) {
+      return Row(
+        children: [
+          Expanded(
+            child: Text(
+              '用 ${formatTime(selecting.modified)} 的缓存恢复？'
+              '当前未保存的修改会丢失。',
+              style: const TextStyle(color: LpRobotColors.textDark),
+            ),
+          ),
+          TextButton(onPressed: onCancelPending, child: const Text('取消')),
+          FilledButton(onPressed: onRestore, child: const Text('恢复')),
+        ],
+      );
+    }
+    final restored = restoredAt;
+    if (restored != null) {
+      return Row(
+        children: [
+          Expanded(
+            child: Text(
+              '已恢复到 ${formatTime(restored)} 的缓存，关闭后记得点「确定」保存。',
+              style: const TextStyle(color: LpRobotColors.textDark),
+            ),
+          ),
+          FilledButton(onPressed: onClose, child: const Text('关闭')),
+        ],
+      );
+    }
+    return Row(
+      children: [
+        TextButton(
+          onPressed: entries.isEmpty ? null : onRequestClear,
+          child: const Text('清空缓存'),
+        ),
+        const Spacer(),
+        TextButton(onPressed: onClose, child: const Text('关闭')),
       ],
     );
   }
@@ -982,21 +1329,11 @@ class _ErrorPanel extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(
-            Icons.error_outline,
-            size: 48,
-            color: LpRobotColors.alarm,
-          ),
+          Icon(Icons.error_outline, size: 48, color: LpRobotColors.alarm),
           const SizedBox(height: 16),
-          Text(
-            'Blockly 加载失败',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
+          Text('Blockly 加载失败', style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 12),
-          Text(
-            message,
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
+          Text(message, style: Theme.of(context).textTheme.bodyMedium),
           const SizedBox(height: 8),
           Text(
             _troubleshootingHint,
@@ -1023,6 +1360,45 @@ class _ErrorPanel extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 编程页顶栏文字键（无对应切图素材的次要入口，与切图键同高）。
+class _BlocklyTopTextButton extends StatelessWidget {
+  const _BlocklyTopTextButton({
+    required this.tooltip,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final String tooltip;
+  final String label;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onPressed != null;
+    return Opacity(
+      opacity: enabled ? 1 : 0.42,
+      child: Tooltip(
+        message: tooltip,
+        child: InkWell(
+          onTap: onPressed,
+          borderRadius: BorderRadius.circular(8),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: LpRobotColors.textDark,
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1069,8 +1445,9 @@ class _BlocklyTopCutIconButtonState extends State<_BlocklyTopCutIconButton> {
         message: widget.tooltip,
         child: InkWell(
           onTap: widget.onPressed,
-          onHighlightChanged:
-              enabled ? (v) => setState(() => _pressed = v) : null,
+          onHighlightChanged: enabled
+              ? (v) => setState(() => _pressed = v)
+              : null,
           borderRadius: BorderRadius.circular(8),
           child: SizedBox(
             width: 36,

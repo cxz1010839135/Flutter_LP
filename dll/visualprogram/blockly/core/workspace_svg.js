@@ -770,13 +770,20 @@ Blockly.WorkspaceSvg.prototype.setVisible = function(isVisible) {
     this.getFlyout_().setContainerVisible(isVisible);
   }
 
+  var wasVisible = this.getParentSvg().style.display !== 'none';
   this.getParentSvg().style.display = isVisible ? 'block' : 'none';
   if (this.toolbox_) {
     // Currently does not support toolboxes in mutators.
     this.toolbox_.HtmlDiv.style.display = isVisible ? 'block' : 'none';
   }
   if (isVisible) {
-    this.render();
+    // 幂等：工作区本就可见时跳过全量重渲染（大工程防渲染风暴）。
+    // 真正需要重渲染的场景（切 Tab 离开后再返回）必然经历
+    // display:'none' → 'block' 的显隐切换，仍会渲染一次；
+    // 加载后的必要渲染由 Xml.domToWorkspace 批量装载末尾负责。
+    if (!wasVisible) {
+      this.render();
+    }
     if (this.toolbox_) {
       this.toolbox_.position();
     }

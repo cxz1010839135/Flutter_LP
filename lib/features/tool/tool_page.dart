@@ -17,6 +17,7 @@ import '../driver/driver_page.dart';
 import '../driver/driver_tech_mode_gate.dart';
 import '../driver/driver_ui_style.dart';
 import '../files/files_page.dart';
+import '../vision/vision_process_page.dart';
 
 /// 配置页（对齐 Android [ToolActivity]：自动运行 / 调试开关 / 文件与驱动入口）。
 ///
@@ -109,6 +110,13 @@ class _ToolPageState extends State<ToolPage> {
     Navigator.of(
       context,
     ).push<void>(MaterialPageRoute(builder: (_) => const FilesPage()));
+  }
+
+  void _openVision() {
+    AppLogger.instance.logOperation('配置页：打开视觉界面');
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => const VisionProcessPage()),
+    );
   }
 
   /// 退出下位机视觉程序（下位机只识别指令头 robotExitProgram）。
@@ -292,6 +300,23 @@ class _ToolPageState extends State<ToolPage> {
                                     ),
                                   ),
                                 ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        // 视觉界面入口：主区左下角（用户指定位置）。
+                        Align(
+                          alignment: Alignment.bottomLeft,
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(28, 0, 0, 22),
+                            child: SizedBox(
+                              width: 260,
+                              height: 56,
+                              child: _DaimaActionButton(
+                                label: '视觉界面',
+                                primary: true,
+                                enabled: !_busy,
+                                onPressed: _openVision,
                               ),
                             ),
                           ),

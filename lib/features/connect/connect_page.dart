@@ -48,20 +48,28 @@ class _ConnectPageState extends State<ConnectPage> with WidgetsBindingObserver {
   static const double _btnW = 0.3367;
   static const double _btnH = 0.145;
   static const double _btnGap = 0.0491;
+
   /// Logo → 「控制器IP」标签间距（图示：放大 3 倍）。
   static const double _logoToForm = 0.035 * 3;
+
   /// 标签 → 输入框间距（图示 2 倍后再加 1 倍）。
   static const double _labelToInputGap = 0.012 * 4;
+
   /// 输入框 → 按钮间距（图示：放大 2 倍）。
   static const double _inputToBtnGap = 0.04 * 2;
+
   /// login/logo.png 原图比例，避免被压扁。
   static const double _logoAspect = 257 / 58;
+
   /// Logo 宽度占内容区比例（再缩小 30%）。
   static const double _logoWidthRatio = 0.68 * 0.7;
+
   /// 卡片内整体内容下移（相对卡片高）。
   static const double _contentOffsetY = 0.08;
+
   /// 输入框高度：原 0.125 再加高约 1/3。
   static const double _inputH = 0.125 * 4 / 3;
+
   /// 输入框 / 按钮：四圆角矩形（非胶囊）。
   static const double _fieldRadius = 10;
   static const double _ipFontSize = 22;
@@ -72,6 +80,13 @@ class _ConnectPageState extends State<ConnectPage> with WidgetsBindingObserver {
   String? _connectStatus;
   String _ipLabel = LocalNetworkInfo.ethernetLabel;
 
+  /// 连接目标：false=机器人（HTTP 端口 80），true=视觉（HTTP 端口 90）。
+  bool _visionMode = false;
+
+  /// 默认端口（右下角齿轮可改，保存在安装目录 config/app_settings.json）。
+  int _robotPort = LocalAppSettings.defaultRobotPort;
+  int _visionPort = LocalAppSettings.defaultVisionPort;
+
   @override
   void initState() {
     super.initState();
@@ -81,6 +96,7 @@ class _ConnectPageState extends State<ConnectPage> with WidgetsBindingObserver {
       _ipFocus.onKeyEvent = _onAndroidHardwareKey;
     }
     _loadSavedIp();
+    _loadPorts();
     _refreshNetworkLabel(requestPermission: true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _showPendingMessage();
@@ -211,6 +227,17 @@ class _ConnectPageState extends State<ConnectPage> with WidgetsBindingObserver {
     RobotState.instance.serverBaseUrl = 'http://$ip';
   }
 
+  /// 加载默认端口（安装目录 config/app_settings.json，无文件时 80/90）。
+  Future<void> _loadPorts() async {
+    final robot = await LocalAppSettings.loadRobotPort();
+    final vision = await LocalAppSettings.loadVisionPort();
+    if (!mounted) return;
+    setState(() {
+      _robotPort = robot;
+      _visionPort = vision;
+    });
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -240,7 +267,10 @@ class _ConnectPageState extends State<ConnectPage> with WidgetsBindingObserver {
       _connecting = true;
       _connectStatus = '正在连接控制器…';
     });
-    final baseUrl = HttpManager.normalizeBaseUrl(ip);
+    // 机器人/视觉模式分别用配置的默认端口（齿轮可改）。
+    final baseUrl = _visionMode
+        ? 'http://$ip:$_visionPort'
+        : 'http://$ip:$_robotPort';
     RobotState.instance.serverBaseUrl = baseUrl;
     HttpManager.instance.baseUrl = baseUrl;
 
@@ -275,8 +305,8 @@ class _ConnectPageState extends State<ConnectPage> with WidgetsBindingObserver {
       final syncMessage = sync == null
           ? '已连接 $baseUrl'
           : sync.isFullySyncedFromRobot
-              ? '已连接 $baseUrl，已同步 main.xml / main.rp4'
-              : '已连接 $baseUrl（控制器程序为空）';
+          ? '已连接 $baseUrl，已同步 main.xml / main.rp4'
+          : '已连接 $baseUrl（控制器程序为空）';
       LpStatusLog.instance.log(
         syncMessage,
         level: LpLogLevel.success,
@@ -340,10 +370,7 @@ class _ConnectPageState extends State<ConnectPage> with WidgetsBindingObserver {
   void _showError(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: LpRobotColors.alarm,
-      ),
+      SnackBar(content: Text(message), backgroundColor: LpRobotColors.alarm),
     );
   }
 
@@ -356,16 +383,33 @@ class _ConnectPageState extends State<ConnectPage> with WidgetsBindingObserver {
           ? '连接成功：机型 ${RobotState.instance.robotModel} 为视觉机型，进入视觉首页'
           : '连接成功：进入主页',
     );
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute<void>(builder: (_) => buildHomePageByModel()),
-    );
+    if (RobotState.instance.isVisionModel) {
+      // 视觉机型：保留连接页在栈底，视觉首页返回键可回到连接页。
+      Navigator.of(
+        context,
+      ).push(MaterialPageRoute<void>(builder: (_) => const VisionHomePage()));
+    } else {
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(builder: (_) => buildHomePageByModel()),
+      );
+    }
   }
 
   void _openOfflineHome() {
-    AppLogger.instance.logOperation('离线预览：未连接进入主页，可浏览所有界面');
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute<void>(builder: (_) => const MainHomePage()),
+    // 离线预览按当前模式分流：机器人模式进主页（替换栈），
+    // 视觉模式进视觉首页（保留连接页，流程页返回键可回来）。
+    AppLogger.instance.logOperation(
+      _visionMode ? '离线预览：视觉模式，进入视觉首页' : '离线预览：机器人模式，进入主页',
     );
+    if (_visionMode) {
+      Navigator.of(
+        context,
+      ).push(MaterialPageRoute<void>(builder: (_) => const VisionHomePage()));
+    } else {
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(builder: (_) => const MainHomePage()),
+      );
+    }
   }
 
   @override
@@ -488,51 +532,73 @@ class _ConnectPageState extends State<ConnectPage> with WidgetsBindingObserver {
                 borderRadius: BorderRadius.circular(_fieldRadius),
                 child: ColoredBox(
                   color: Colors.white,
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextField(
-                      controller: _ipController,
-                      focusNode: _ipFocus,
-                      autofocus: true,
-                      textAlign: TextAlign.left,
-                      textAlignVertical: TextAlignVertical.center,
-                      style: LpAppFonts.style(
-                        fontSize: _ipFontSize,
-                        fontWeight: FontWeight.w400,
-                        color: const Color(0xFFE25401),
-                        height: 1.0,
-                      ),
-                      cursorColor: const Color(0xFFE25401),
-                      decoration: InputDecoration(
-                        isCollapsed: true,
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        hintText: _defaultIp,
-                        hintStyle: LpAppFonts.style(
-                          fontSize: _ipFontSize,
-                          fontWeight: FontWeight.w400,
-                          color:
-                              const Color(0xFFE25401).withValues(alpha: 0.45),
-                          height: 1.0,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextField(
+                            controller: _ipController,
+                            focusNode: _ipFocus,
+                            autofocus: true,
+                            textAlign: TextAlign.left,
+                            textAlignVertical: TextAlignVertical.center,
+                            style: LpAppFonts.style(
+                              fontSize: _ipFontSize,
+                              fontWeight: FontWeight.w400,
+                              color: const Color(0xFFE25401),
+                              height: 1.0,
+                            ),
+                            cursorColor: const Color(0xFFE25401),
+                            decoration: InputDecoration(
+                              isCollapsed: true,
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              hintText: _defaultIp,
+                              hintStyle: LpAppFonts.style(
+                                fontSize: _ipFontSize,
+                                fontWeight: FontWeight.w400,
+                                color: const Color(
+                                  0xFFE25401,
+                                ).withValues(alpha: 0.45),
+                                height: 1.0,
+                              ),
+                              // 少左内边距，靠左；垂直由 Align 居中。
+                              contentPadding: const EdgeInsets.only(
+                                left: 10,
+                                right: 10,
+                              ),
+                            ),
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            textInputAction: TextInputAction.done,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            smartDashesType: SmartDashesType.disabled,
+                            smartQuotesType: SmartQuotesType.disabled,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.allow(
+                                RegExp(r'[0-9.]'),
+                              ),
+                            ],
+                            enabled: !_connecting,
+                            onSubmitted: (_) => _onConnect(),
+                          ),
                         ),
-                        // 少左内边距，靠左；垂直由 Align 居中。
-                        contentPadding: const EdgeInsets.only(left: 10, right: 10),
                       ),
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
+                      Padding(
+                        padding: EdgeInsets.only(right: inputH * 0.14),
+                        child: _ModeToggleButton(
+                          visionMode: _visionMode,
+                          enabled: !_connecting,
+                          height: inputH * 0.66,
+                          onToggle: () =>
+                              setState(() => _visionMode = !_visionMode),
+                        ),
                       ),
-                      textInputAction: TextInputAction.done,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      smartDashesType: SmartDashesType.disabled,
-                      smartQuotesType: SmartQuotesType.disabled,
-                      inputFormatters: [
-                        FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
-                      ],
-                      enabled: !_connecting,
-                      onSubmitted: (_) => _onConnect(),
-                    ),
+                    ],
                   ),
                 ),
               ),
@@ -602,8 +668,9 @@ class _ConnectPageState extends State<ConnectPage> with WidgetsBindingObserver {
                       enabled: !_connecting,
                       onPressed: _openOfflineHome,
                       labelBuilder: (focused) {
-                        final color =
-                            focused ? const Color(0xFFFB6401) : Colors.white;
+                        final color = focused
+                            ? const Color(0xFFFB6401)
+                            : Colors.white;
                         return FittedBox(
                           fit: BoxFit.scaleDown,
                           child: Column(
@@ -639,7 +706,173 @@ class _ConnectPageState extends State<ConnectPage> with WidgetsBindingObserver {
                 ],
               ),
             ),
+            // 右下角小齿轮：修改机器人/视觉默认端口。
+            Positioned(
+              right: 14,
+              bottom: 10,
+              child: _GearButton(
+                onTap: _connecting ? null : _showPortSettingsDialog,
+              ),
+            ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// 端口设置弹窗：修改两个模式的默认端口（1-65535），保存到
+  /// 安装目录 config/app_settings.json；无文件时默认 机器人=80 / 视觉=90。
+  Future<void> _showPortSettingsDialog() async {
+    final robotCtrl = TextEditingController(text: '$_robotPort');
+    final visionCtrl = TextEditingController(text: '$_visionPort');
+    final saved = await showDialog<List<int>>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('默认端口设置'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: robotCtrl,
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: const InputDecoration(
+                labelText: '机器人端口',
+                hintText: '80',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: visionCtrl,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: const InputDecoration(
+                labelText: '视觉端口',
+                hintText: '90',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final r = int.tryParse(robotCtrl.text.trim());
+              final v = int.tryParse(visionCtrl.text.trim());
+              if (r == null ||
+                  v == null ||
+                  r < 1 ||
+                  r > 65535 ||
+                  v < 1 ||
+                  v > 65535) {
+                ScaffoldMessenger.of(ctx).showSnackBar(
+                  const SnackBar(content: Text('端口须为 1-65535 的数字')),
+                );
+                return;
+              }
+              Navigator.of(ctx).pop(<int>[r, v]);
+            },
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    if (saved == null || saved.length < 2) return;
+    try {
+      await LocalAppSettings.savePorts(
+        robotPort: saved[0],
+        visionPort: saved[1],
+      );
+    } catch (_) {
+      // 保存失败不阻断（下次启动会回到旧值）
+    }
+    if (!mounted) return;
+    setState(() {
+      _robotPort = saved[0];
+      _visionPort = saved[1];
+    });
+    AppLogger.instance.logOperation('连接默认端口已保存：机器人 ${saved[0]}，视觉 ${saved[1]}');
+  }
+}
+
+/// 右下角小齿轮：打开默认端口设置弹窗。
+class _GearButton extends StatefulWidget {
+  const _GearButton({required this.onTap});
+
+  final VoidCallback? onTap;
+
+  @override
+  State<_GearButton> createState() => _GearButtonState();
+}
+
+class _GearButtonState extends State<_GearButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null;
+    return MouseRegion(
+      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: Tooltip(
+          message: '端口设置',
+          child: Icon(
+            Icons.settings,
+            size: 26,
+            color: Colors.white.withValues(alpha: _hovered ? 1 : 0.78),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 连接目标切换按钮：机器人（默认 80）/ 视觉（默认 90），端口可在齿轮弹窗改。
+class _ModeToggleButton extends StatelessWidget {
+  const _ModeToggleButton({
+    required this.visionMode,
+    required this.enabled,
+    required this.height,
+    required this.onToggle,
+  });
+
+  final bool visionMode;
+  final bool enabled;
+  final double height;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedOpacity(
+      duration: const Duration(milliseconds: 120),
+      opacity: enabled ? 1 : 0.65,
+      child: GestureDetector(
+        onTap: enabled ? onToggle : null,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          height: height,
+          padding: EdgeInsets.symmetric(horizontal: height * 0.5),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: const Color(0xFFFB6401),
+            borderRadius: BorderRadius.circular(height * 0.28),
+          ),
+          child: Text(
+            visionMode ? '视觉' : '机器人',
+            style: LpAppFonts.style(
+              fontSize: (height * 0.42).clamp(12.0, 16.0),
+              fontWeight: FontWeight.w700,
+              color: Colors.white,
+              height: 1.0,
+            ),
+          ),
         ),
       ),
     );

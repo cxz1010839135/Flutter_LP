@@ -2,6 +2,13 @@
 
 简洁版本索引。移植期详细条目仍在 [docs/migration/changelog/CHANGELOG.md](../docs/migration/changelog/CHANGELOG.md)，此处不整份复制。
 
+## v2.3.5
+
+- 日期：2026-12-16（合并 v2.3.2–v2.3.4 本地迭代）
+- 修改：新增视觉流程处理页并对齐 dscam（找直线/找圆/模板匹配/CAL_ARITH 公式计算、rect/rect2/circle ROI、in_para/out_res 对齐、OUT_DELTA 旋转补偿+world 显示、跟随多产品、画布交互/钳制/选中步骤只显示当前/卡尺框直观化）；连接页加机器人/视觉模式切换（80/90 端口）与齿轮自定义默认端口、离线预览按模式分流；视觉首页精简为全屏视觉流程页+维护入口；Blockly 工作区自动缓存（20 档环形、≥3 分钟一档、每日存档 daily_年月日.xml、仅手动恢复、顶栏「缓存」页内面板）、Blockly 大工程渲染提速（Field 宽度缓存 / setVisible 幂等 / layoutRefresh 防抖）、新增抢救Blockly程序.bat
+- 状态：已发布 GitHub Release v2.3.5（apk + msi + Setup.exe）
+- 详情：history/v2.3.5.md
+
 ## v2.3.1
 
 - 日期：2026-11-25

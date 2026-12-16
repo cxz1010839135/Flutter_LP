@@ -341,12 +341,17 @@ Blockly.Field.getCachedWidth = function(textElement) {
   var key = textElement.textContent + '\n' + textElement.className.baseVal;
   var width;
 
-  // Return the cached width if it exists.
-  if (Blockly.Field.cacheWidths_) {
-    width = Blockly.Field.cacheWidths_[key];
-    if (width) {
-      return width;
-    }
+  // 大工程渲染提速：持久化文本测量缓存（跨块、跨渲染复用）。
+  // 原实现仅在单块 render 的 startCache/stopCache 之间生效，全量渲染时
+  // 相同文本（数字、下拉标签等）在每个块内被重复强制布局测量。
+  // 测量值为用户坐标单位，不随画布缩放变化（zoom 是祖先 transform），
+  // 因此 (文本+样式类) → 宽度可全局缓存。
+  if (!Blockly.Field.lpWidthCache_) {
+    Blockly.Field.lpWidthCache_ = {};
+  }
+  width = Blockly.Field.lpWidthCache_[key];
+  if (width !== undefined) {
+    return width;
   }
 
   // Attempt to compute fetch the width of the SVG text element.
@@ -361,9 +366,10 @@ Blockly.Field.getCachedWidth = function(textElement) {
     return textElement.textContent.length * 8;
   }
 
-  // Cache the computed width and return.
-  if (Blockly.Field.cacheWidths_) {
-    Blockly.Field.cacheWidths_[key] = width;
+  // 隐藏(display:none)子树在 Chromium 下会测得 0：非空文本测得 0
+  // 视为不可信、不落缓存；空文本的 0 是可信值。
+  if (width > 0 || !textElement.textContent.length) {
+    Blockly.Field.lpWidthCache_[key] = width;
   }
   return width;
 };

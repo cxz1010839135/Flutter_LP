@@ -1,4 +1,4 @@
-﻿var UILLRobot = new function() {
+﻿﻿﻿﻿var UILLRobot = new function() {
 	this.width = $(window).width() * 0.8;
 	this.height = 172;
 

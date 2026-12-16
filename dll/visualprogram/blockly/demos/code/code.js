@@ -339,6 +339,8 @@ Code.invalidatePreview = function () {
  * @private
  */
 Code._layoutResizeHandler_ = null;
+/** scheduleLayoutRefresh_ 的兜底定时器句柄（多次调用合并为一个）。 */
+Code._layoutRefreshTimer_ = null;
 
 /** 功能区 / 代码区相对 WebView 边缘的留白（标题在 Flutter 层，这里不动）。 */
 Code.LP_BLOCKLY_INSET_ = 10;
@@ -366,10 +368,18 @@ Code.scheduleLayoutRefresh_ = function () {
       console.warn('scheduleLayoutRefresh_', e);
     }
   };
+  // 渲染风暴治理：原 0/50/180/1000ms 四连发且每发触发全量重渲染。
+  // 配合 setVisible 幂等化后单次 run 已无渲染成本，收敛为
+  // 立即一次 + 500ms 兜底（覆盖 WebView 尺寸异步稳定），
+  // 短时间内的多次调用合并为同一个兜底定时器。
   run();
-  window.setTimeout(run, 50);
-  window.setTimeout(run, 180);
-  window.setTimeout(run, 1000);
+  if (Code._layoutRefreshTimer_) {
+    window.clearTimeout(Code._layoutRefreshTimer_);
+  }
+  Code._layoutRefreshTimer_ = window.setTimeout(function () {
+    Code._layoutRefreshTimer_ = null;
+    run();
+  }, 500);
 };
 
 /** 超过该块数视为大工程：避免全量 render / 折叠展开导致进页卡死。 */

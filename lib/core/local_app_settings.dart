@@ -13,6 +13,12 @@ class LocalAppSettings {
   static const String defaultIpKey = 'defaultIP';
   static const String defaultIp = '192.168.11.11';
 
+  /// 连接页默认端口（安装目录 config/app_settings.json，缺省 机器人=80 / 视觉=90）。
+  static const String robotPortKey = 'robotPort';
+  static const String visionPortKey = 'visionPort';
+  static const int defaultRobotPort = 80;
+  static const int defaultVisionPort = 90;
+
   static File? _fallbackSettingsFile;
 
   static Future<File> _settingsFile() async {
@@ -28,7 +34,9 @@ class LocalAppSettings {
     final base = Platform.isAndroid
         ? await getApplicationDocumentsDirectory()
         : await getApplicationSupportDirectory();
-    final file = File(p.join(base.path, 'LPRobot', 'config', 'app_settings.json'));
+    final file = File(
+      p.join(base.path, 'LPRobot', 'config', 'app_settings.json'),
+    );
     await file.parent.create(recursive: true);
     _fallbackSettingsFile = file;
     return file;
@@ -92,5 +100,29 @@ class LocalAppSettings {
 
   static Future<void> saveDefaultIp(String ip) async {
     await setString(defaultIpKey, ip.trim());
+  }
+
+  static Future<int> loadRobotPort() => _getInt(robotPortKey, defaultRobotPort);
+
+  static Future<int> loadVisionPort() =>
+      _getInt(visionPortKey, defaultVisionPort);
+
+  static Future<void> savePorts({
+    required int robotPort,
+    required int visionPort,
+  }) async {
+    final data = await _readAll();
+    data[robotPortKey] = robotPort;
+    data[visionPortKey] = visionPort;
+    await _writeAll(data);
+  }
+
+  static Future<int> _getInt(String key, int defaultValue) async {
+    final data = await _readAll();
+    final value = data[key];
+    if (value is int) return value;
+    if (value is num) return value.round();
+    if (value is String) return int.tryParse(value) ?? defaultValue;
+    return defaultValue;
   }
 }

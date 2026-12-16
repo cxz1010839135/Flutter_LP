@@ -2,7 +2,7 @@
 
 领鹏机器人上位机 Flutter 版（自 Android `LPRobot-qrcode_http_1.4.7` 迁移）。
 
-**当前发布**：[领鹏智能 v2.1.3](https://github.com/cxz1010839135/Flutter_LP/releases/tag/v2.1.3)（2026-09-07）
+**当前发布**：[领鹏智能 v2.3.5](https://github.com/cxz1010839135/Flutter_LP/releases/tag/v2.3.5)（2026-12-16）
 
 - 编程页：功能区与代码区分开，顶栏不变
 - 备份恢复：小文件覆盖上传，不再每条卡住删除/权限

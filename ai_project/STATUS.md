@@ -1,8 +1,165 @@
 # STATUS.md
 
-当前版本：`2.3.1+8`（`pubspec.yaml`）
-基于版本：`2.3.0`
-最近用户实际确认的稳定版本：README 发布 **v2.1.3**；GitHub Release 最新 **v2.3.1**（2026-11-25，含 Setup.exe + msi + apk）。
+当前版本：`2.3.5+8`（`pubspec.yaml`）
+基于版本：`2.3.1`
+最近用户实际确认的稳定版本：GitHub Release 最新 **v2.3.5**（2026-12-16，含 Setup.exe + msi + apk）；此前 **v2.3.1**（2026-11-25）。
+
+## 本轮结论（2026-12-11 · Blockly 卡死抢救脚本）
+
+### 用户编程页面弹窗卡死，抢救未保存程序 —— 新增工具脚本（已验证逻辑）
+
+- 用户在「鹏智能编程」页退出弹窗（是否保存当前修改）点不动，本次工作区内容未落盘（`config/server/main.xml` 仍为 2026/7/16 旧内容），应用进程仍在（WebView 内存中有最新工作区）。
+- 排查结论：Blockly JS（dll/visualprogram/demos/code/code.js）无工作区自动落盘缓存（sessionStorage 仅 loadOnceBlocks 一次性加载），未保存内容只存在于 WebView 内存。
+- 抢救路径：WebView2 DevTools 默认开启 → F12 → Console 执行 `copy(Blockly.Xml.domToText(Code.workspace))`（工作区变量是 `Code.workspace`，见 code.js L795）→ 剪贴板拿到 XML。
+- 新增 [抢救Blockly程序.bat](file:///d:/Adroid_ws/LpRobt_Flutter/Lpzn_windows/抢救Blockly程序.bat)（工程根目录）：读剪贴板 → 校验 `^<xml/^<?xml` → 备份 main.xml/main.rp4 到 `config/server/rescue_backup_时间戳/` → UTF-8 无 BOM 写回 `config/server/main.xml`。定位顺序：脚本所在目录 `config\server` → `%LOCALAPPDATA%\Lingpeng\LPRobot\config\server`（只读安装装机版）。
+- 逻辑已双分支实测（临时目录模拟：校验/备份/写回均正常）；bat 中文经 chcp 65001 处理。未保存程序的最终抢救结果待用户在卡死机器上执行确认。
+- ~~后续建议（用户口头意向，未开工）~~ → **已实现：工作区自动缓存；12-14 按用户要求改为「仅手动恢复 + 20 档环形覆盖」**
+- 新增 [lp_blockly_workspace_draft.dart](file:///d:/Adroid_ws/LpRobt_Flutter/Lpzn_windows/lib/blockly/lp_blockly_workspace_draft.dart)：缓存档读写，目录 `config/server/~drafts/`，内容有变化时写新档（`draft_年月日_时分秒_毫秒.xml`），最多保留 20 档、超出删最旧；旧单文件 `~workspace_draft.xml` 启动时迁移为一档后删除。
+- [blockly_demo_page.dart](file:///d:/Adroid_ws/LpRobt_Flutter/Lpzn_windows/lib/blockly/blockly_demo_page.dart)：工作区就绪后每 10s 由 Flutter 侧 `runJavaScript` 串行化工作区（`Blockly.Xml.workspaceToDom→domToText`），经 `FlutterBlockly.postMessage({type:'workspaceAutosave'})` 发宿主写缓存档；空工作区（0 个块）跳过；不动 Blockly JS 资源（免 §7/§8.2 同步）。
+- **12-14 用户修正**：移除自动恢复弹窗（用户原话「不需要自动恢复 我手动恢复就好了」）。标题栏新增「自动缓存恢复」图标入口（AI/刷新左侧）→ 列出缓存档（时间 + 大小，最新在前）→ 选一档二次确认后 `Code.replaceBlocksfromXml` 恢复；对话框内可「清空缓存」。正常退出不再清缓存，历史档保留供手动恢复。
+- [lp_blockly_bridge.dart](file:///d:/Adroid_ws/LpRobt_Flutter/Lpzn_windows/lib/blockly/lp_blockly_bridge.dart)：`workspaceAutosave` case 写缓存档（走 _messageChain 串行）。
+- 验证：dart format、analyze 目标文件仅既有 info（bridge 129/382 遗留）、`flutter test` 87/87、flutter run 启动成功。待用户实测：开编程页 >10s 看 `config/server/~drafts/` 出现档；点标题栏入口可手动恢复。
+- 12-14 实测：日志中 `workspaceAutosave` 正常投递，缓存档实际落在运行目录下（开发态 `build\windows\x64\runner\Debug\config\server\~drafts\`，安装版在可写数据目录），路径随 `RobotPaths.serverDir()` 正确变化，非固定工程目录。
+- 12-14 UI 调整：入口图标改为顶栏「缓存」文字按钮（用户选型）；`showBlocklyAwareDialog` 隐藏 WebView 后加 120ms 延迟，避免对话框被原生浮层盖在后面。
+- **12-14 修复「点缓存只变灰、看不到面板」**：编程页的 `showDialog` 会被 Windows 原生 WebView 浮层盖住（用户现象：画布变灰但无对话框）。改为**页内缓存面板** `_BlocklyDraftPanel`：打开时 `visible:false` 真正隐藏 WebView（与加载遮罩同一条可靠路径），面板内完成选档/二次确认/恢复/清空/关闭；恢复成功后停留在「已恢复…关闭后记得点确定保存」提示。`_syncWebViewVisibility` 也把面板打开状态计入，避免进度同步把 WebView 重新显示盖住面板。
+- **12-14 缓存节奏改为「一条条慢慢覆盖」**：`LpBlocklyWorkspaceDraft.write` 增加最小写档间隔 `minWriteInterval = 3 分钟`（内容有变化且距上一档 ≥3 分钟才写新档；20 档约覆盖最近 1 小时）；`noteContent` 恢复后重置节流起点；面板说明文字同步为「最快每 3 分钟一档、最多 20 档、超出覆盖最旧」。
+- **12-14 新增每日存档（用户要求）**：每次自动缓存内容变化时，同时覆盖写 `config/server/~drafts/daily/daily_年月日.xml`（当天最后一条；不受 3 分钟节流限制，内容不变不重写）；每日存档不在 20 档环形内、`_prune` 不删它；「清空缓存」只删 `~drafts/*.xml`，`daily/` 保留。面板说明与清空确认文案同步提示。
+- 验证：dart format、analyze 两文件无问题、`flutter test` 87/87、flutter run 已重启。待用户实测：点「缓存」能看到面板并恢复；缓存档增长明显变慢（3 分钟一档）；打开编程页改动后 `~drafts/daily/` 出现当天日期档。
+- 实测记录：当天 `build\windows\x64\runner\Debug\config\server\~drafts\daily\daily_20261214.xml` 已生成（每日存档机制真机生效）。注意 **开发态每次 `flutter run` 重建都会清掉 Debug 目录下的 `config/`**（`windows/CMakeLists.txt` L152-157 安装时 `REMOVE_RECURSE config` 再整目录复制工程 config），所以 `~drafts`（含 daily）在开发态每次重建后清空，属构建行为非应用逻辑；验证需在同一次运行内进行。安装版数据目录（`%LOCALAPPDATA%\Lingpeng\LPRobot\config\server`）不受影响。
+- 排查记录：F12 无反应原因=webview_win_floating Release 构建 `put_AreDevToolsEnabled(FALSE)`（my_webview.cpp L179，`#ifndef _DEBUG`）；用户卡死实例（领鹏智能.exe PID 30668）已退出且无 crashpad 转储，该次未保存内容确认无法找回。
+
+## 本轮结论（2026-12-11 · 选中步骤画布只显示当前）
+
+### 点击步骤条时画布只显示当前步骤 —— 已改，87/87 测试过（待用户实测）
+
+用户要求：点击底部步骤条某步骤（如「2.找直线」）时，画布只显示当前步骤，不显示其它步骤的模板线等。
+
+- [vision_image_canvas.dart](file:///d:/Adroid_ws/LpRobt_Flutter/Lpzn_windows/lib/features/vision/widgets/vision_image_canvas.dart) `_CanvasPainter.paint()`：新增 `visibleSteps` 过滤——有选中步骤时只画该步骤 ROI；未选中时仍显示全部（总览）。`_drawResults` 增加 `onlyStepId` 参数，其它步骤的结果叠加（十字/线/圆/rcan 箭头）同样隐藏。
+- 草稿绘制、手柄、交互钳制不受影响。
+- 验证：dart format；analyze 无新问题；`flutter test` 87/87。
+- 环境注意：本轮两次构建均因用户自行运行的旧实例（领鹏智能 2.3.2）锁 `build\...\WebView2Loader.dll` 失败（MSB3027），需先结束实例再 `flutter run`；最后一次启动后应用随即退出（日志无异常，疑为窗口被手动关闭），改动有效性待用户实测。
+
+## 本轮结论（2026-12-09 · 画布卡尺框对齐 dscam 显示）
+
+### 卡尺框（rect2）画布直观化 —— 已改，87/87 测试过，应用已 flutter run 重启（待用户实测）
+
+用户要求把画布卡尺框做成 dscam 实拍（图一）效果：蓝框 + 黄色主轴线带箭头 + 中心黄色 ⊕ + 参数文字直接标在画布上。
+
+- [vision_image_canvas.dart](file:///d:/Adroid_ws/LpRobt_Flutter/Lpzn_windows/lib/features/vision/widgets/vision_image_canvas.dart) `_drawRoi` rect2 分支：四边形描边保留现有选色逻辑（选中蓝/未选黄）；新增黄色（_roiColor）主轴线（rect2AxisSegment）+ 正向端（b=p1+du）箭头两翼（翼长 9/scale，±2.6rad，仿 rcan 箭头画法）+ 中心 ⊕（圆 r=5/scale + 十字 tick=8/scale 超出圆外）+ 参数文字 `row=… col=… phi=…deg L1=… L2=…`（1 位小数，phi 两位小数带 deg；TextPainter 字号 12/scale 保持屏幕恒定，位置中心右下偏移 8/scale）。len1<=0（刚建草稿）不画轴/文字，拖拽中实时刷新。
+- 手柄已是方形（与图一相符）未改；rect/circle 不在本次范围。
+- **用户实测两处修正**：① 箭头方向反了→改画在 a 端（p1−du，指向 −主轴方向）；② 参数文字加大 12→15（/scale 屏幕恒定）。
+- **箭头二次修正（真正根因）**：用户再截图反馈箭头仍不对。对照 dscam 实拍（phi=-27.85°，箭头在主轴 **+phi 端向外**）复算发现根因不在端点而在**头部翼公式**——沿用 rcan 的 ±2.6rad 翼使两翼从尖端**向前伸**（视觉永远反向，左右端怎么换都反）。修复：翼改向后张开 ±0.46rad 的**实心三角**（仿 OpenCV arrowedLine），端点回到 **b 端（+phi）**；`_drawResults` rcan 输出箭头同款缺陷一并修复（翼 12、±0.46rad 实心三角）。
+- 验证：dart format；flutter analyze vision_image_canvas 无问题（1107 条均 LPRobot-src-v2.2.7 存量）；`flutter test` 87/87；应用已重启待复测（曾遇旧实例 PID 锁 WebView2Loader.dll，结束进程后启动成功）。
+
+## 本轮结论（2026-12-09 · 连接页机器人/视觉端口切换）
+
+### 连接页加目标切换按钮 —— 已改，87/87 测试过，应用已 flutter run 重启（待用户实测）
+
+用户要求在连接页 IP 输入框右侧加切换按钮：默认「机器人」走 80 端口，点一下切「视觉」走 90 端口（仅切 HTTP 端口，连接流程不变）。
+
+- [connect_page.dart](file:///d:/Adroid_ws/LpRobt_Flutter/Lpzn_windows/lib/features/connect/connect_page.dart)：输入框行改 Row，右侧新增 `_ModeToggleButton`（橙底白字胶囊，机器人/视觉，连接中禁用）；`_onConnect` 的 baseUrl 改为 `_visionMode ? 'http://$ip:90' : 'http://$ip'`。切换状态不持久化，每次启动默认机器人（按用户「默认是机器人」要求）。
+- **修复 pubspec.yaml 两处坏改动**（用户手改引入，导致 pub get 失败）：`path_provider: ^2.1.50`→`^2.1.5`（2.1.50 不存在）；`package_info_plus: ^10.1.0` 行尾误粘一串 `-----` 已去除。版本号 2.3.1+8→2.3.2+8 为用户有意改动，保留。
+- 验证：`flutter pub get` 恢复正常；flutter analyze 无 connect_page/pubspec 问题（1107 条均来自 LPRobot-src-v2.2.7 遗留目录，存量）；`flutter test` 87/87。
+- 注：DS_TCP 寄存器读取固定 8088 端口，与本切换无关。
+
+### 连接页右下角齿轮改默认端口 —— 已改，87/87 测试过，应用已 flutter run 重启（待用户实测）
+
+用户要求：卡片右下角加小齿轮，弹窗修改机器人/视觉两个默认端口，参数存安装目录，无文件默认 80/90。
+
+- [local_app_settings.dart](file:///d:/Adroid_ws/LpRobt_Flutter/Lpzn_windows/lib/core/local_app_settings.dart)：新增 `robotPort/visionPort` 键（默认 80/90），`loadRobotPort/loadVisionPort/savePorts`；走既有 `config/app_settings.json`（Windows=exe 同级安装目录 config/，Android 公共目录不可写自动回退）。
+- [connect_page.dart](file:///d:/Adroid_ws/LpRobt_Flutter/Lpzn_windows/lib/features/connect/connect_page.dart)：`_robotPort/_visionPort` 字段启动加载；连接 URL 显式带端口 `http://ip:{robot|vision}端口`；卡片右下角 `_GearButton`（Icons.settings，白色半透明，悬停变亮，连接中禁用）→ AlertDialog 弹窗（机器人端口/视觉端口，数字输入 1-65535 校验），保存即写文件并生效，下次启动沿用。
+- 验证：flutter analyze 无 connect_page/local_app_settings 问题；`flutter test` 87/87。
+- 追加（用户要求）：离线预览按切换模式分流——机器人模式进主页 MainHomePage，视觉模式进视觉首页 VisionHomePage（connect_page `_openOfflineHome`），analyze/测试过，应用已重启待实测。
+
+### 视觉首页精简 —— 已改，87/87 测试过，应用已 flutter run 重启（待用户实测）
+
+用户要求：视觉模式进入后只保留视觉流程处理页这一个界面，单独保留一个维护入口。
+
+- [vision_home_page.dart](file:///d:/Adroid_ws/LpRobt_Flutter/Lpzn_windows/lib/features/home/vision_home_page.dart) 重写：整页 = 全屏 VisionProcessPage（embedded=false，自带背景+左上角返回键）+ 右下角「维护」浮动入口（白底圆角小卡，橙色扳手+文字，进 ConfigFilePage）。删除左侧四键导航/右侧运行栏/顶部姿态栏/底部状态栏/脚印栏（操控/编程/监控入口随导航栏移除）。
+- connect_page：视觉模式连接成功与离线预览均改 `Navigator.push`（连接页留在栈底，流程页 ← 可回连接页）；机器人模式仍 pushReplacement 不变。
+- 验证：analyze 无 vision_home_page/connect_page 问题（1107 条存量）；`flutter test` 87/87。
+
+## 本轮结论（2026-12-07 · 视觉输出结果完整对齐 dscam）
+
+### CAL_ARITH/OUT_DELTA/跟随 —— 代码已改，87/87 测试过，analyze 0 错误，build 成功，应用已 flutter run 重启（待用户实测）
+
+用户指出视觉页输出结果与 dscam 对不上；精读 dscam（arith.cpp/cal.cpp/auto_scan.cpp/findline/findcircle）确认 5 处差异，经确认做「完整对齐」，发送层（uds 报文）暂不做。
+
+- **新增公式器** [vision_arith.dart](file:///d:/Adroid_ws/LpRobt_Flutter/Lpzn_windows/lib/features/vision/vision_arith.dart)：照抄 arith.cpp cmdToVal——词组=数值词组(运算符 数值词组)*（奇数个）；数值词组 mod1=V引用（**仅大写 V**；V行=全部 outdata，V行.位=每行第位）/mod2=数字/mod3=函数/mod5=括号递归，运算符 mod4=+-*/（**左结合无优先级**）/mod6=分号拼接；四则逐行逐元素且**所有词组行数必须一致**（数字=1 行，不一致整体失败）；18 个 cal 函数照抄 cal.cpp（lgx/lgy/lgw/abs/max/min/lst/dis/dst/agl/csp/vtl/ftl/mdp/mdl/vpl/clp/trl）；函数单行失败置空行、运算/拼接遇空行输出空行（对齐 dscam 逐行容忍）。入参 cube=index=步骤序号的 outdata 引用表，当前及之后步骤置空。
+- **OUT_DELTA 重做**：公式→每产品 [r,c,a] 或 [r,c,a,n]（n=0 OK/1 NG）→ offsetx/y 随产品角度旋转补偿加在**像素 row/col**（applyOutDeltaOffset）→ global_rcan → rcanToWorld → 显示 `X=%.3f Y=%.3f A=%.3f N=%d`（已核对 dscam 'f',3）。画布叠加 rcan 橙色圆+主箭头（0° 朝 +row：tip=(col+100·sin a, row+100·cos a)，同 dscam arrowedLine）。核对无需改：pixelToWorld 逐式=rowcolaglToWorld（dscam 世界侧无 offsetX/Y，属跟踪链路下轮）。
+- **跟随多产品**：fitLine/fitCircle 加 `follow`（-1 不跟随；≥0 跟随该序号步骤 outdata 每行 [row,col,angle] 用 transformRoiPoint 变换 ROI 执行，照抄 transformPoint/transformMeasure）；shapeModel/fitLine/fitCircle 补 `display` 参数；新增 CAL_ARITH「公式计算」步骤（工具菜单追加，右栏 instr 多行编辑+公式说明）。
+- **结果模型**：VisionStepResult 改 lines/circles 列表 + outdata（统一 dscam out_res）+ rcan + xyan；步骤加 instr（toJson 条件序列化）。
+- 验证：analyze vision 0 错误；`flutter test` **87/87**（新增 vision_arith_test 17 用例：分词/四则左结合 20/括号/V引用与越界/分号/18 函数抽样含 trl 四象限/offset 90° 补偿/跟随 90° 变换/rcanToWorld 中心点）；`flutter build windows --debug` 成功（沙箱外+DARTCV_CACHE_DIR）；**flutter run -d windows 启动成功**（直接双击/Shell 调 Debug exe 与 Start-Process 均启动即退，须 flutter run，教训见下）。
+- 环境教训：① **纯 Dart 公式调试禁止 dart run**（项目内 dart run 触发 dartcv4 build hooks 重构建 OpenCV，已 StopCommand；其清出的 `.dart_tool` 构建缓存文件已在回收站，未恢复，flutter build 自动重建无影响）；② Debug exe 直接启动会立即退出（本轮实测 `& exe`、run_in_background 均闪退），开发态一律 flutter run。
+- 遗留（用户确认下轮）：uds 报文构造（AF_UNIX JSON command 121 x,y,a,n,time）+ 皮带方向排序（camMountDir/set_belt_v）；cut/width 等参数仍未进简化算法（维持渐进对齐）。
+- 用户实测反馈右栏黄黑溢出横幅（BOTTOM OVERFLOWED 13px，找圆 12 项参数超出）：右栏上部（步骤编辑+标定参数）已改整体 SingleChildScrollView（flex 7，日志 flex 3），analyze 0 错误，应用已重启待再实测。附注：flutter run 日志中 ListTile/DecoratedBox 断言来自应用其它页面（vision 目录无 ListTile），存量不处理。
+- 用户实测反馈 ROI 可框出原图范围（卡尺拖到图外灰边、中心 col 贴边）：画布已全面钳制到图像矩形（vision_image_canvas.dart）——绘制起点/拖拽/确认兜底 clamp；模板框 p1/p2 clamp（全图外拖拽自动丢弃）；卡尺中心 clamp；圆心 clamp 且半径限制到圆完全在图内（绘制/选择模式手柄/平移三处一致）；卡尺旋转后部分出界仍允许（对齐 dscam，OpenCV 计算时裁剪）。返回参数严格按图像像素。
+
+
+
+### 三点需求 —— 已改，analyze/test/build 通过，用户手动验证中
+
+用户需求：① 画布加「回归原始比例」按钮；② 框选交互完全对齐 dscam 三步模式（卡尺线/模板框/圆都一样）；③ 各步骤输入参数(in_para)与输出参数(out_res)名称、格式与 dscam 完全一致（下位机按此接收）。
+
+- **ROI 重构** [vision_roi.dart](file:///d:/Adroid_ws/LpRobt_Flutter/Lpzn_windows/lib/features/vision/vision_roi.dart)：rect（对角点）/ rect2（中心+phi+len1 主轴半长+len2 次轴半长）/ circle（圆心+半径）。phi 语义=atan2(-dr,dc)，0°=列方向，主轴方向 (cosφ,-sinφ)；contains 用旋转局部坐标；toJson 兼容旧文件。
+- **画布重写** [vision_image_canvas.dart](file:///d:/Adroid_ws/LpRobt_Flutter/Lpzn_windows/lib/features/vision/widgets/vision_image_canvas.dart)：Listener+KeyboardListener 11 态状态机（替代 GestureDetector）。三步交互：模板框=拖尺寸→拖平移→右键确认；卡尺线=拖尺寸→右键定尺寸→拖旋转→右键锁角→拖平移→右键完成；圆=点击定心→移动定半径→左键→拖平移→右键完成；ESC 取消；<8px/len<1 丢弃重拖；待确认时左键可重拖。左上角三步提示面板（当前黄/完成绿/未到灰）。右上角「回归原始比例」按钮（fit_screen，整幅图适配居中）。
+- **参数对齐** [vision_step_model.dart](file:///d:/Adroid_ws/LpRobt_Flutter/Lpzn_windows/lib/features/vision/vision_step_model.dart)：in_para 默认值逐项对齐 dscam 构造函数——模板 startagl=-180/extentagl=360/minScore=0.6/maxNum=1；找线 cut=2/width=2/threshold=30/transition=0/select=0/maxdis=0；找圆 len1=20/cut=5/len2=2/threshold=15/serchdir=0。中文标签+枚举下拉（过渡/选择/查找方向）。结果类字段改名 dscam 格式：MatchResult(row,col,angle°,score)、LineResult(rowBegin,colBegin,rowEnd,colEnd)、CircleResult(row,col,radius)——右栏/画布叠加均按 (row,col) 顺序显示。
+- **算法适配** [vision_matcher.dart](file:///d:/Adroid_ws/LpRobt_Flutter/Lpzn_windows/lib/features/vision/vision_matcher.dart)：rect2 带内过滤（len2）、circle 径向带（len1）+extentagl 弧段；threshold→Canny(low,3×low)；模板角度遍历 extent>120 时步进 2°。**cut/width/transition/select/maxdis/serchdir 随 in_para 下发但简化算法暂不消费**（渐进对齐，下位机收到格式不变）。
+- 验证：analyze vision 相关 0 错误；`flutter test` **69/69**（vision_step_model_test 重写 13 用例：dscam 默认参数全表/rect2 角度语义/序列化往返）；`flutter build windows --debug` 成功（沙箱外+DARTCV_CACHE_DIR）。
+- 真机：用户已实测卡尺三步框选通过（ROI 中心/角度/len1/len2 显示正确）。**待用户手动验证**：模板框/圆三步交互、「回归原始比例」按钮、执行全链路结果 row/col。
+- 遗留：cut/width 等参数未进算法；360° 模板匹配（181 次 warp）耗时未实测。
+- 环境教训：Computer Use 的 Exec→run_mcp 通道本轮故障（DeferExecuteTool 校验报错），改用 PowerShell SendInput+截图脚本（`%TEMP%\ui\ui.ps1`）；应用须 run_in_background/前台启动，Start-Process 启动的实例会消失。
+
+### 用户反馈简化框选 —— 已改，test 69/69，build 通过，应用已重启（PID 随启动变化）
+
+- 交互从 dscam 三步简化为**拖完即确认**：模板框=拖出松开确认；卡尺线=拖出松开确认（角度/带宽在「选择」模式拖手柄调）；找圆=圆心按住拖半径松开确认。右键/ESC=取消；提示面板改为单行。平移/旋转/改尺寸全部走选择模式手柄（能力不丢）。
+- 仅改 [vision_image_canvas.dart](file:///d:/Adroid_ws/LpRobt_Flutter/Lpzn_windows/lib/features/vision/widgets/vision_image_canvas.dart)：_Phase 11 态→4 态，删 r2SizeConfirm/r2Rotate/cirCenter/各 Move/Hover；右键不再承担确认。analyze vision 0 错误；`flutter test` 69/69；build 成功。
+
+## 本轮结论（2026-12-07）
+
+### 视觉验证页实测 + 两处修正 —— 已实测通过
+
+- **修复**：`vision_process_page.dart` 右栏参数编辑框跨步骤复用旧值（TextFormField 的 `initialValue` 只在首次创建 state 时读取，切到「找直线」显示的是「模板匹配」的 10/1/0.7 而非 50/150/12）→ `_numField` 增加 `fieldKey` 参数，字段加 `ValueKey('p_${step.id}_${key}')` 强制重建；标定参数同理。真机确认修复生效。
+- **新增入口**：配置页（`tool_page.dart`）主区**左下角**（用户截图标注位置）新增「视觉界面」按钮（复用 `_DaimaActionButton`，260×56，离线可进），点击 push `VisionProcessPage`。真机确认按钮位置与跳转正常。
+- 构建注意：应用运行中会锁 `build\...\Debug\WebView2Loader.dll` 导致 MSB3027 失败，**构建前先关闭运行中的应用**。
+- 待办（下一阶段）：dscam 传输接口就绪后替换 `_openImage` 图像源为网络取图；模板/参数持久化、结果写寄存器。
+
+## 本轮结论（2026-12-02）
+
+### 视觉流程核心验证页（模仿 dscam 图像处理）—— 已改，待用户实测
+
+用户需求：模仿 `D:\Adroid_ws\dscam_v1.5`（Qt+OpenCV 视觉程序，流程行 GET_IMAGE→SHAPE_MODEL→FIT_LINE→FIT_CIRCLE→OUT_DELTA）的图像处理，集成到 lpzn。用户确认：① 下位机图像传输接口未做好，本轮不碰网络取图，图像从本地文件加载；② 算法用 OpenCV FFI；③ 先做核心验证页（框选 ROI + 按顺序添加步骤 + 按序执行 + 画布叠加结果），不写寄存器、不持久化。
+
+新增依赖：`opencv_dart ^2.2.2`（dartcv4，Windows x64/Android 预编译二进制随包，无需改 windows/ 目录）、`file_selector ^1.0.3`（打开本地图片）。
+
+新增 `lib/features/vision/`：
+- `vision_roi.dart`：ROI 形状（矩形模板/卡尺线/圆，图像像素坐标系，含 toJson）
+- `vision_step_model.dart`：步骤类型（对齐 dscam flowType）+ 每类默认参数 + 结果类（MatchResult/LineResult/CircleResult/outputs）+ `VisionStepModel`（有序步骤+选中态+标定参数，ChangeNotifier）+ 步骤 toJson/fromJson（持久化留接口）
+- `vision_calib.dart`：纯数学可单测——像素→世界 mm（**逐行对齐 dscam `rowcolaglToWorld`**：x1=-(0.5W-col)·camPixelMm，y1=(0.5H-row)·camPixelMm，绕 camCalibAgl 旋转，offsetA 归一±180，可叠加 offsetX/Y）+ 直线/圆最小二乘拟合（Kasa）
+- `vision_matcher.dart`：OpenCV FFI——旋转模板匹配（整幅图按角度 warpAffine→TM_CCOEFF_NORMED→全角度全局极值+邻域抑制多目标，目标角=−旋转角）、卡尺找线（ROI 带 Canny 边缘点→fitLineFromPoints）、圆环卡尺找圆（径向带边缘点→fitCircleFromPoints）
+- `widgets/vision_image_canvas.dart`：画布（滚轮以光标为中心缩放 0.05-20×、拖拽平移、三种 ROI 框选/拖动/角点调整、结果叠加：匹配十字+角度线、拟合线段/圆、选中高亮联动）
+- `vision_process_page.dart`：核心验证页——顶栏（打开图片/file_selector、工具组 选择/模板框/卡尺线/圆、执行全部）；右栏（选中步骤参数编辑+结果、标定参数、日志）；底部步骤节点栏（箭头串联、点选联动、可删除；「+」菜单可追加步骤，ROI 类步骤默认 ROI 在图中心再拖拽调整；画布直接框选也自动生成对应步骤）
+
+接入点：`vision_home_page.dart` 中央占位区 → `VisionProcessPage(embedded: true)`（视觉机型在线真实入口），「编程」按钮从"建设中"占位改为打开该页（全页模式）；`main_home_page.dart` 加**临时入口** `kVisionDebugEntry = true`（中央视口右下角「视觉验证」小按钮，离线可测，验证完成后按用户意见转正/移除）。
+
+验证：`flutter analyze lib` 无新增问题（10 条均存量）；`flutter test` **62/62 通过**（存量 40 + 新增 `test/vision_calib_test.dart` 标定/拟合 11 用例 + `test/vision_step_model_test.dart` 模型/序列化/ROI 9 用例）；`flutter build windows --debug` 成功，`dartcv.dll`（11.3MB，内含 OpenCV）已随包输出到 exe 同级。
+**构建注意**：dartcv4 首次构建会从 GitHub 下载 OpenCV 预编译 SDK（`libopencv-windows-x64.tar.gz`），**必须设置 `$env:DARTCV_CACHE_DIR='C:\Users\10108\.cache\dartcv4'`（已缓存）且 TRAE 沙箱内构建会失败（CMake FetchContent 下载/解压被拦截），须沙箱外执行**；缓存命中后构建增量。
+**待用户实测**：① 主页右下角「视觉验证」入口打开页面；② 打开本地图片→工具选「模板框」在图上拖一个框（自动生成"模板匹配"步骤）→「执行全部」→ 画布出现匹配十字+得分、右栏结果显示；③ 卡尺线/圆同理；④ 改参数（角度范围/得分阈值）重执行生效；⑤ 视觉机型（SJ 开头）连接后视觉主页中央即为本页面、「编程」键进全页模式。
+
+边界：未动网络取图（dscam 传输接口就绪后只换 `_openImage` 图像源）、模板/参数持久化、结果写寄存器、CAL_ARITH 计算公式（后续阶段）。opencv_dart 每平台约 +30~60MB 安装包体积，发布打包影响待评估。回退：删 `lib/features/vision/` + pubspec 移除 opencv_dart/file_selector + 移除两处接入点。
+
+## 本轮结论（2026-11-26）
+
+### Blockly 大工程流畅度优化（方案A+C）—— 已改，待用户实测
+
+性能排查结论（未改码前先摸底）：交互管线干净（拖动走 drag surface+rAF、变更只置 previewStale_、缩放/滚动仅 transform），真正卡顿源有二：① `scheduleLayoutRefresh_` 每调用一次连发 4 遍（0/50/180/1000ms），每遍 `setVisible(true)` 无条件全量渲染全部块（workspace_svg.js:779）——加载/切Tab/AI侧栏开合后 4274 块被同步全渲染 5~6 次；② `Field.getCachedWidth` 的文本测量缓存只在单块 render 的 startCache/stopCache 间存活，全量渲染时同文本（数字/下拉标签）逐块重复强制布局测量。
+
+修改（纯 JS，三文件，已同步 Debug 运行目录，node --check 通过）：
+- A1 渲染幂等（workspace_svg.js `setVisible`）：工作区已可见时跳过 `render()`；真正需要渲染的路径（切Tab离开→返回的显隐切换、domToWorkspace 批量装载末尾 xml.js:904）不受影响。调用方核实过：WorkspaceSvg.setVisible 仅 code.js 三处使用，mutator/注释/气泡不涉及。
+- A2 风暴收敛（code.js `scheduleLayoutRefresh_`）：4 连发 → 立即 1 次 + 500ms 兜底 1 次，且连续调用合并为单个兜底定时器（`_layoutRefreshTimer_`）。
+- C 测量持久缓存（field.js `getCachedWidth`）：`(文本+class)→宽度` 全局持久缓存（测量值是用户单位、不随缩放变）；非空文本测得 0（display:none 子树 Chromium 行为）不落缓存；IE/Edge 异常近似路径保持不缓存。
+
+预期：大工程打开后 1 秒内全量渲染次数 5~6 → 1~2，剩余渲染因缓存命中大幅加速。**待用户实测**：4274 块 ytg11 打开/切Tab/AI侧栏开合的流畅度；留意 SVG 尺寸未贴合/块错位等回归（兜底 500ms 若不够可调回多档）。Android 的 visualprogram.lpk 尚未重打包（发 Android 版前须按 LPROBOT_DEV_RULES §7/§8.2 同步）。
 
 ## 本轮结论（2026-11-25）
 
